@@ -1,0 +1,343 @@
+%sql
+Drop table if exists epr_stage.call_product;
+create table if not exists epr_stage.call_product as 
+
+SELECT 
+           a.id as call_id 
+           ,concat('Q', Quarter(cast(a.Call_Date_vod__c as date)),' ', Year(cast(a.Call_Date_vod__c as date)))  as call_date
+           ,b.Product_vod__c as product_id
+           ,a.Account_vod__c as account_id
+           ,acc.nvs_country__c as country_code
+           ,spec.Master_Specialty as Specialty
+           ,c.name as product_name
+      FROM epr_stage.fsfa_call AS a
+ left JOIN (SELECT * FROM epr_stage.fsfa_calldetail WHERE Detail_Priority_vod__c = 1 and IsDeleted = 'False') AS b
+        ON a.id = b.call2_vod__c
+ LEFT JOIN epr_stage.fsfa_product_catalog AS c
+        ON b.Product_vod__c = c.id
+ LEFT JOIN epr_stage.FSFA_Account AS Acc
+        ON a.Account_vod__c = Acc.Id
+ LEFT JOIN epr_stage.Manual_Specialty_mapping AS Spec
+        ON COALESCE(Acc.Specialty_1_vod__c, '') = COALESCE(Spec.Account_Specialty, '')
+ LEFT JOIN epr_stage.Manual_Segment_mapping AS Seg
+        ON Acc.nvs_Segment__c = Seg.Account_Segment
+     WHERE ((a.Territory_vod__c LIKE '%21.%') OR (a.Territory_vod__c LIKE '%22.%')) AND (a.Territory_vod__c IS NOT NULL)
+     and a.isdeleted = 'False'
+     and a.Call_Date_vod__c >= '2025-07-01' and a.Call_Date_vod__c < '2025-10-01'
+     and acc.nvs_country__c = 'SA'
+
+import pandas as pd 
+from pyspark.sql import SparkSession
+
+
+df_call = spark.table('epr_stage.call_product').toPandas()
+df_call = df_call.pivot_table(
+    index = ['call_date','country_code','Specialty']
+    ,columns = 'product_name'
+    ,values = 'call_id'
+    ,aggfunc = lambda x : int(x.nunique())
+    ).reset_index()
+df_call['total'] = df_call.select_dtypes(include=["number"]).sum(axis=1)
+df_call = df_call.fillna(0)
+df_call
+
+df_call
+
+import pandas as pd
+
+# Columns to exclude from percentage calculation
+exclude_cols = ['call_date', 'country_code', 'Specialty', 'total']
+
+# Calculate percentages for product columns
+perc_df_call = df_call.copy()
+prod_cols_call = perc_df_call.columns.difference(exclude_cols)
+perc_df_call[prod_cols_call] = perc_df_call[prod_cols_call].div(perc_df_call['total'], axis=0).mul(100).round(1)
+perc_df_call['check'] = 'Calls_Check'
+
+
+perc_df_call
+
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# Plot for each specialty without melting
+for _, row in perc_df_call.iterrows():
+    specialty = row['Specialty']
+    total = row['total']
+    product_data = row[prod_cols_call]
+    plt.figure(figsize=(10, 6))
+    ax = sns.barplot(x=product_data.index, y=product_data.values, palette='viridis')
+    plt.title(f'{specialty}: Product Contribution to Total Calls (%)')
+    plt.xlabel('Product Name')
+    plt.ylabel('Percentage')
+    plt.xticks(rotation=90)
+
+    
+# Add data labels
+    for i, p in enumerate(ax.patches):
+        height = p.get_height()
+        ax.annotate(f'{height:.1f}%', (p.get_x() + p.get_width() / 2., height),
+                    ha='center', va='bottom', fontsize=8, color='black', xytext=(0, 3),
+                    textcoords='offset points')
+
+
+    plt.tight_layout()
+    plt.show()
+
+
+
+%sql
+Drop table if exists epr_stage.email_product;
+create table if not exists epr_stage.email_product as 
+
+SELECT 
+           a.id as email_id 
+           ,concat('Q', Quarter(cast(a.Email_Sent_Date_vod__c as date)),' ', Year(cast(a.Email_Sent_Date_vod__c as date)))  as call_date
+           ,a.clicked_vod__c
+           ,a.Opened_vod__c
+           ,a.Account_vod__c as account_id
+           ,acc.nvs_country__c as country_code
+           ,spec.Master_Specialty as Specialty
+           ,c.name as product_name
+      FROM epr_stage.fsfa_sentemail AS a
+ LEFT JOIN epr_stage.fsfa_product_catalog AS c
+        ON a.Product_vod__c = c.id
+ LEFT JOIN epr_stage.FSFA_Account AS Acc
+        ON a.Account_vod__c = Acc.Id
+ LEFT JOIN epr_stage.Manual_Specialty_mapping AS Spec
+        ON COALESCE(Acc.Specialty_1_vod__c, '') = COALESCE(Spec.Account_Specialty, '')
+ LEFT JOIN epr_stage.Manual_Segment_mapping AS Seg
+        ON Acc.nvs_Segment__c = Seg.Account_Segment
+     where a.isdeleted = 'False'
+     and a.Email_Sent_Date_vod__c >= '2025-07-01' and a.Email_Sent_Date_vod__c < '2025-10-01'
+     and acc.nvs_country__c = 'SA'
+
+df_email = spark.table('epr_stage.email_product').toPandas()
+df_email = df_email.pivot_table(
+    index = ['call_date','country_code','Specialty']
+    ,columns = 'product_name'
+    ,values = 'email_id'
+    ,aggfunc = lambda x : int(x.nunique())
+    ).reset_index()
+df_email['total'] = df_email.select_dtypes(include=["number"]).sum(axis=1)
+df_email = df_email.fillna(0)
+df_email
+
+
+import pandas as pd
+
+# Columns to exclude from percentage calculation
+exclude_cols = ['call_date', 'country_code', 'Specialty', 'total']
+
+# Calculate percentages for product columns
+perc_df = df_email.copy()
+product_cols = perc_df.columns.difference(exclude_cols)
+perc_df[product_cols] = perc_df[product_cols].div(perc_df['total'], axis=0).mul(100).round(1)
+perc_df['check'] = 'Email_Check'
+
+
+perc_df
+
+import seaborn as sns
+import matplotlib.pyplot as plt
+
+# Plot for each specialty without melting
+for _, row in perc_df.iterrows():
+    specialty = row['Specialty']
+    total = row['total']
+    product_data = row[product_cols]
+    plt.figure(figsize=(10, 6))
+    ax = sns.barplot(x=product_data.index, y=product_data.values, palette='viridis')
+    plt.title(f'{specialty}: Product Contribution to Total Calls (%)')
+    plt.xlabel('Product Name')
+    plt.ylabel('Percentage')
+    plt.xticks(rotation=90)
+
+# Add data labels
+    for i, p in enumerate(ax.patches):
+        height = p.get_height()
+        ax.annotate(f'{height:.1f}%', (p.get_x() + p.get_width() / 2., height),
+                    ha='center', va='bottom', fontsize=8, color='black', xytext=(0, 3),
+                    textcoords='offset points')
+
+    plt.tight_layout()
+    plt.show()
+
+%sql
+Drop table if exists epr_stage.msg_product;
+create table if not exists epr_stage.msg_product as 
+
+SELECT 
+           a.id as email_id 
+           ,concat('Q', Quarter(cast(a.Capture_Datetime_vod__c as date)),' ', Year(cast(a.Capture_Datetime_vod__c as date)))  as call_date
+           ,a.clicked_vod__c
+           ,a.Opened_vod__c
+           ,a.Viewed_vod__c
+           ,a.Account_vod__c as account_id
+           ,acc.nvs_country__c as country_code
+           ,spec.Master_Specialty as Specialty
+           ,c.name as product_name
+      FROM epr_stage.fsfa_sent_message AS a
+ LEFT JOIN epr_stage.fsfa_product_catalog AS c
+        ON a.Product_vod__c = c.id
+ LEFT JOIN epr_stage.FSFA_Account AS Acc
+        ON a.Account_vod__c = Acc.Id
+ LEFT JOIN epr_stage.Manual_Specialty_mapping AS Spec
+        ON COALESCE(Acc.Specialty_1_vod__c, '') = COALESCE(Spec.Account_Specialty, '')
+ LEFT JOIN epr_stage.Manual_Segment_mapping AS Seg
+        ON Acc.nvs_Segment__c = Seg.Account_Segment
+     where a.Capture_Datetime_vod__c >= '2025-07-01' and a.Capture_Datetime_vod__c < '2025-10-01'
+     and acc.nvs_country__c = 'SA'
+
+df_msg = spark.table('epr_stage.msg_product').toPandas()
+df_msg = df_msg.pivot_table(
+    index = ['call_date','country_code','Specialty']
+    ,columns = 'product_name'
+    ,values = 'email_id'
+    ,aggfunc = lambda x : int(x.nunique())
+    ).reset_index()
+df_msg['total'] = df_msg.select_dtypes(include=["number"]).sum(axis=1)
+df_msg = df_msg.fillna(0)
+df_msg
+
+import pandas as pd
+perc_df_msg = df_msg.copy()
+product_cols_ = perc_df_msg.columns.difference(['call_date', 'country_code', 'Specialty', 'total'])
+perc_df_msg[product_cols_] = perc_df_msg[product_cols_].div(perc_df_msg['total'], axis=0).mul(100).round(1)
+perc_df_msg['check'] = 'Msg_Check'
+
+display(perc_df_msg)
+
+
+for _, row in perc_df_msg.iterrows():
+    specialty = row['Specialty']
+    total = row['total']
+    product_data = row[product_cols_]
+    plt.figure(figsize = (10,6))
+    ax = sns.barplot(x= product_cols_, y=product_data, palette='viridis')
+    plt.title(f'{specialty}: Product Contribution to Total Calls (%)')
+    plt.xlabel('Product Name')
+    plt.ylabel('Percentage')
+    plt.xticks(rotation=90)
+
+# Add data labels
+    for i, p in enumerate(ax.patches):
+        height = p.get_height()
+        ax.annotate(f'{height:.1f}%', (p.get_x() + p.get_width() / 2., height),
+                    ha='center', va='bottom', fontsize=8, color='black', xytext=(0, 3),
+                    textcoords='offset points')
+
+    plt.tight_layout()
+    plt.show()
+
+df_all = pd.concat([perc_df_call, perc_df,perc_df_msg]).reset_index(drop=True)
+df_all = df_all.fillna(0)
+df_all
+
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# Identify product columns
+product_cols_all = df_all.columns.difference(['check', 'call_date', 'country_code', 'Specialty', 'total'])
+
+# Loop through each specialty and plot grouped bar chart
+for specialty in df_all['Specialty'].unique():
+    df_spec = df_all[df_all['Specialty'] == specialty]
+    
+    # Create a DataFrame where rows are 'check' and columns are products
+    df_plot = df_spec.set_index('check')[product_cols_all].T
+    df_plot.columns.name = None  # remove column index name
+
+    # Plot
+    ax = df_plot.plot(kind='bar', figsize=(14, 7), colormap='viridis')
+    plt.title(f'{specialty}: Product Contribution by Check Type')
+    plt.xlabel('Product Name')
+    plt.ylabel('Value')
+    plt.xticks(rotation=45, ha='right')
+    plt.legend(title='Check Type')
+    plt.tight_layout()
+
+    # Add readable data labels
+    
+    for container in ax.containers:
+        ax.bar_label(
+        container,
+        fmt='%.1f',
+        label_type='edge',
+        fontsize=8,
+        rotation=0,         # Keep horizontal for better readability
+        padding=3,          # Add more space above bars
+        color='black'
+    )
+
+    plt.show()
+
+
+%sql
+Drop table if exists epr_stage.call_sample;
+create table if not exists epr_stage.call_sample as 
+
+SELECT 
+           a.id as sample_id 
+           ,concat('Q', Quarter(cast(a.Call_Date_vod__c as date)),' ', Year(cast(a.Call_Date_vod__c as date)))  as call_date
+           ,a.Quantity_vod__c as quantity
+           ,a.Product_vod__c as product_id
+           ,a.Account_vod__c as account_id
+           ,acc.nvs_country__c as country_code
+           ,spec.Master_Specialty as Specialty
+           ,c.name as product_name
+           ,a.Call2_vod__c
+      from epr_stage.fsfa_callsample as a
+ LEFT JOIN epr_stage.fsfa_product_catalog AS c
+        ON a.Product_vod__c = c.id
+ LEFT JOIN epr_stage.FSFA_Account AS Acc
+        ON a.Account_vod__c = Acc.Id
+ LEFT JOIN epr_stage.Manual_Specialty_mapping AS Spec
+        ON COALESCE(Acc.Specialty_1_vod__c, '') = COALESCE(Spec.Account_Specialty, '')
+ LEFT JOIN epr_stage.Manual_Segment_mapping AS Seg
+        ON Acc.nvs_Segment__c = Seg.Account_Segment
+     where a.isdeleted = 'False'
+     and a.Call_Date_vod__c >= '2025-07-01' and a.Call_Date_vod__c < '2025-10-01'
+     and acc.nvs_country__c = 'SA'
+     --and a.Call2_vod__c = 'a04TL00000VZVYXYA5'
+
+
+df_sample = spark.table('epr_stage.call_sample').toPandas()
+df_sample = df_sample.pivot_table(
+    index = ['call_date','country_code','Specialty']
+    ,columns = 'product_name'
+    ,values = 'sample_id'
+    ,aggfunc = lambda x : int(x.nunique())
+).reset_index()
+df_sample['total'] = df_sample.select_dtypes(include='number').sum(axis=1)
+df_sample = df_sample.fillna(0)
+df_sample
+
+
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+product_cols_sample = df_sample.columns.difference(['call_date', 'country_code', 'Specialty', 'total'])
+
+for _, row in df_sample.iterrows():
+    specialty = row['Specialty']
+    total = row['total']
+    product_data = row[product_cols_sample]
+    plt.figure(figsize = (10,6))
+    ax = sns.barplot(x= product_cols_sample, y=product_data, palette='viridis')
+    plt.title(f'{specialty}: Product Contribution to Total Calls')
+    plt.xlabel('Product Name')
+    plt.ylabel('Number of Calls')
+    plt.xticks(rotation=90)
+
+# Add data labels
+    for i, p in enumerate(ax.patches):
+        height = p.get_height()
+        ax.annotate(f'{height:.1f}', (p.get_x() + p.get_width() / 2., height),
+                    ha='center', va='bottom', fontsize=8, color='black', xytext=(0, 3),
+                    textcoords='offset points')
+    plt.show()
+
